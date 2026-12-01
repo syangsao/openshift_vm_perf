@@ -18,7 +18,7 @@ ssh -o BatchMode=yes minio.syangsao.net 'hostname -f; cat /etc/os-release; syste
 
 Grogu: RHEL 9.7, 2 vCPUs, 7.5 GiB RAM, XFS `/` with 7.5 GiB free at preflight. `ens192`, MTU 1500, source `192.168.40.4`. The 1 GiB test requires at least 2 GiB free. MinIO: RHEL 9.4, `192.168.40.30` on `ens192`; TCP 55201 was unused and firewalld reported `not running`. That does not establish the absence of other firewall rules. On other hosts, verify that only approved clients can reach the bound address and port. No firewall rules or services were changed for this run.
 
-## 2. Prepare tools without system installs
+## 2. Prepare Grogu's tools
 
 No RPMs were installed during this run. Grogu already had Python 3.9.25, Git, `util-linux`, `iproute`, OpenSSH and `lksctp-tools-1.0.19-3.el9_4.x86_64`. The existing `$HOME/vmperf-tools.XbroUL` tree held these unpacked x86-64 RPMs:
 
@@ -34,69 +34,123 @@ For a fresh EL9 guest, use `sudo dnf install python3 git fio fio-engine-libaio i
 ssh -o BatchMode=yes grogu.syangsao.lab 't=$HOME/vmperf-tools.XbroUL; export PATH="$t/bin:$t/usr/bin:$PATH" LD_LIBRARY_PATH="$t/usr/lib64"; python3 --version; fio --version; "$t/usr/bin/fio" --enghelp="$t/usr/lib64/fio/fio-libaio.so"; iperf3 --version; ldd "$t/usr/bin/iperf3"'
 ```
 
-MinIO did not have `iperf3` or `lksctp-tools`; noninteractive sudo required a password. Instead of installing system packages, copy the already staged EL9 binary and its two missing libraries into a private user directory via the workstation. `scp` follows the source library symlinks, leaving files with the SONAMEs the loader expects. The peer's system glibc, OpenSSL and zlib provided the remaining dependencies. If `ldd` reports any `not found`, stop; use a matching, trusted build. On a fresh EL9 peer with admin access, prefer `sudo dnf install iperf3` from approved repositories (not run here).
+## 3. Install the MinIO peer packages
+
+From the workstation, open **terminal A** and log in interactively so `sudo` can prompt for a password:
 
 ```bash
-peer=minio.syangsao.net
-guest=grogu.syangsao.lab
-stage=$(mktemp -d)
-scp -q -o BatchMode=yes "$guest:vmperf-tools.XbroUL/usr/bin/iperf3" \
-  "$guest:vmperf-tools.XbroUL/usr/lib64/libiperf.so.0" \
-  "$guest:/lib64/libsctp.so.1" "$stage/"
-peer_stage=vmperf-peer-$(date -u +%Y%m%dT%H%M%SZ)
-scp -qr -o BatchMode=yes "$stage" "$peer:$peer_stage"
-printf '%s\n' "$peer_stage"
-ssh -o BatchMode=yes "$peer" "cd '$peer_stage' && LD_LIBRARY_PATH=\$PWD ldd ./iperf3 && LD_LIBRARY_PATH=\$PWD ./iperf3 --version"
-rm -r -- "$stage"
+ssh -t minio.syangsao.net
 ```
 
-The run used `vmperf-peer-20261201T172808Z`. The client and server both reported iperf3 3.9.
-
-## 3. Start the peer, run all profiles, copy the artifacts
-
-In the same workstation Bash shell, start only if the preflight confirms the port is unused. The listener binds only to the peer's private IP; a 240-second timeout bounds the short run. Use a fresh staging directory if repeating the procedure. Start the block from the repository root.
+On **MinIO**, install the packages from your approved RHEL repositories:
 
 ```bash
-(
-set -e
-mkdir -p results
+sudo dnf install iperf3 lksctp-tools
+```
+
+If DNF cannot find the packages, check which repositories are enabled before proceeding:
+
+```bash
+sudo dnf repolist --enabled
+```
+
+Verify the installed RPM versions:
+
+```bash
+rpm -q iperf3 lksctp-tools
+```
+
+Verify the server executable and record its version. Use the same peer version for both phases of a migration comparison.
+
+```bash
+/usr/bin/iperf3 --version
+```
+
+## 4. Start the peer, one command at a time
+
+Stay in **terminal A** on MinIO.
+
+1. Confirm `192.168.40.30` is assigned to `ens192`. Stop if it isn't.
+
+   ```bash
+   ip -br -4 addr show dev ens192
+   ```
+
+2. Check that nothing is listening on TCP 55201. Stop if this prints a listener.
+
+   ```bash
+   ss -H -ltn 'sport = :55201'
+   ```
+
+3. Check whether firewalld is running. Before starting the listener, verify that TCP 55201 on the lab interface is reachable only by the approved client. If a firewall change is needed, use the site's approved procedure to permit TCP 55201 from `192.168.40.4` only. Do not disable the firewall or expose the port publicly.
+
+   ```bash
+   firewall-cmd --state
+   ```
+
+4. Start the server in the foreground, bound to the private LAN address. No `sudo` is needed. Wait for `Server listening on 55201`; if startup fails, stop here.
+
+   ```bash
+   /usr/bin/iperf3 -s -B 192.168.40.30 -p 55201
+   ```
+
+   Leave terminal A open while the guest runs. Stop the server with **Ctrl+C** as soon as the benchmark finishes or fails.
+
+## 5. Run the guest benchmark and retrieve artifacts
+
+In **terminal B** on the workstation, start from the repository root. Run one command per line; stop on any failure. Keep this terminal open so `$run` remains available after the guest session.
+
+```bash
 run=vmware-grogu-minio-$(date -u +%Y%m%dT%H%M%SZ)
-printf '%s\n' "$run"
-ssh -o BatchMode=yes "$guest" "mkdir -p '$run'"
-scp -q -o BatchMode=yes vmperf.py "$guest:$run/"
-ssh -o BatchMode=yes "$peer" "cd '$peer_stage' && echo \$\$ > server.pid && export LD_LIBRARY_PATH=\$PWD && exec timeout 240s ./iperf3 -s -B 192.168.40.30 -p 55201" > "results/$run-peer.log" 2>&1 &
-listener=$!
-cleanup() {
-  ssh -o BatchMode=yes "$peer" "cd '$peer_stage' && kill -TERM \$(cat server.pid)" >/dev/null 2>&1 || true
-  wait "$listener" || true
-}
-trap cleanup EXIT
-for ((i=0; i<10; i++)); do
-  if ssh -o BatchMode=yes "$peer" 'ss -H -ltn "src 192.168.40.30 and sport = :55201"' | grep -q '^LISTEN'; then break; fi
-  sleep 1
-done
-test "$i" -lt 10
-ssh -o BatchMode=yes "$guest" "bash -se -- '$run'" <<'EOF'
+mkdir -p results
+ssh -o BatchMode=yes grogu.syangsao.lab "mkdir '$run'"
+scp -q -o BatchMode=yes vmperf.py "grogu.syangsao.lab:$run/"
+ssh -t grogu.syangsao.lab "cd '$run' && exec bash"
+```
+
+On **Grogu**, load the staged tools, confirm the route, and test both directions. The route should use `ens192` with source `192.168.40.4`. Do not start the benchmark unless both probes succeed.
+
+```bash
 t=$HOME/vmperf-tools.XbroUL
 export PATH="$t/bin:$t/usr/bin:$PATH" LD_LIBRARY_PATH="$t/usr/lib64"
-cd "$HOME/$1"
 sha256sum vmperf.py
 ip route get 192.168.40.30
 iperf3 -c 192.168.40.30 -p 55201 -t 3
 iperf3 -c 192.168.40.30 -p 55201 -t 3 -R
-python3 vmperf.py run --vm grogu --phase vmware --scratch "$HOME" --allow-root-volume --peer 192.168.40.30 --port 55201 --out results --size-mib 1024 --reps 3 --storage-seconds 10 --storage-warmup 2 --network-seconds 5 --network-warmup 2
-EOF
-scp -qr -o BatchMode=yes "$guest:$run/results" "results/$run"
-python3 vmperf.py report --baseline "results/$run" --verbose
-)
-ssh -o BatchMode=yes "$peer" 'ss -H -ltn "sport = :55201"'
 ```
 
-The final `ss` should show no listener. If a preflight or profile fails, check the workstation's `results/<run>-peer.log` and the guest's `~/<run>/results/` for `run.json`, `prepare.stderr`, and per-profile JSON and stderr files. Retain the complete directory and rerun into a new one. Keep raw files local.
+Run all five short profiles:
 
-## 4. Observed results
+```bash
+python3 vmperf.py run --vm grogu --phase vmware --scratch "$HOME" --allow-root-volume \
+  --peer 192.168.40.30 --port 55201 --out results --size-mib 1024 --reps 3 \
+  --storage-seconds 10 --storage-warmup 2 --network-seconds 5 --network-warmup 2
+```
 
-Run `vmware-grogu-minio-20261201T172824Z` completed all 15 measurements. The two connectivity probes also passed. The copied runner's SHA-256 was `b6affac2c719196d1639284762f81736dc1d3008c51d249a31734def14f8d904`. The workstation report exited successfully after reading the copied artifacts.
+Back in **terminal A** on MinIO, press **Ctrl+C** and verify the port is clear. This command should print nothing:
+
+```bash
+ss -H -ltn 'sport = :55201'
+```
+
+In **terminal B**, exit the Grogu shell:
+
+```bash
+exit
+```
+
+From the workstation shell, copy the complete result directory and print the report:
+
+```bash
+scp -qr -o BatchMode=yes "grogu.syangsao.lab:$run/results" "results/$run"
+python3 vmperf.py report --baseline "results/$run" --verbose
+```
+
+If a preflight or profile fails, check MinIO's terminal output and the guest's `~/<run>/results/` for `run.json`, `prepare.stderr`, and per-profile JSON and stderr files. Retain partial artifacts and use a new run directory for a retry. Keep raw files local.
+
+## 6. Observed results
+
+Run `vmware-grogu-minio-20261201T172824Z` completed all 15 measurements, and both connectivity probes passed. That run used user-local iperf3 3.9 on both hosts: MinIO lacked the RPMs and noninteractive sudo required a password, so the binary, `libiperf.so.0`, and `libsctp.so.1` were staged in its user directory. No system RPMs were installed during the recorded run; the DNF procedure above replaces that workaround for future runs. The copied runner's SHA-256 was `b6affac2c719196d1639284762f81736dc1d3008c51d249a31734def14f8d904`. The workstation report exited successfully after reading the copied artifacts.
 
 | Profile | Unit | Run 1 | Run 2 | Run 3 | Median |
 |---|---|---:|---:|---:|---:|

@@ -95,7 +95,11 @@ Stop if the mount or permission check fails, or if `findmnt` shows a different v
 
 ## 3. Set up the network peer
 
-Use a stable, wired host outside both virtualization platforms that both guests can reach. Install `iperf3` there and record the version. Replace `192.0.2.10` (a documentation-only IP) with the peer's actual address. In a dedicated terminal **on the peer**:
+Use a stable, wired host outside both virtualization platforms that both guests can reach. Install `iperf3` there and record the version.
+
+Check the peer's platform before benchmarking: run `systemd-detect-virt` on the peer and confirm its placement in inventory. A different hostname or IP does not make it off-platform. The [Grogu → MinIO runbook](grogu-minio-runbook.md) shows a same-platform smoke test and why it cannot qualify as an external baseline.
+
+In a dedicated terminal **on the peer**, replace `192.0.2.10` (a documentation-only IP) with the peer's actual address:
 
 ```sh
 PEER_IP=192.0.2.10

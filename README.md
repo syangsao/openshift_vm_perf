@@ -4,6 +4,8 @@ Run `vmperf.py` inside the Linux VM before and after migration. Run the report o
 
 For a standalone checklist covering guest packages, scratch storage, peer connectivity, and result collection, see the [setup runbook](docs/setup-runbook.md).
 
+For a worked EL9 example with exact commands, user-local dependencies, and a peer platform check, see the [Grogu → MinIO runbook](docs/grogu-minio-runbook.md).
+
 ```mermaid
 flowchart TD
     A["Prepare Linux guest tools and scratch volume"] --> B["Run VMware baseline inside the guest"]

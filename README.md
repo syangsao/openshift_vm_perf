@@ -19,6 +19,12 @@ flowchart TD
     F --> G
 ```
 
+## Automated RHEL-to-RHEL runs
+
+Run [`vmperf_rhel.py`](vmperf_rhel.py) from a workstation to prepare a separate RHEL 9 peer, run the benchmark over SSH, and save the raw artifacts and boxed report under `./results/`. The [RHEL automation runbook](docs/rhel-automation.md) covers package installation, prerequisites, and comparison.
+
+## Manual procedure
+
 ## 1. Install and verify the guest tools
 
 Use your distro's package manager on the VMware guest:

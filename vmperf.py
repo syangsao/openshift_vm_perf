@@ -85,7 +85,7 @@ def run(args):
 
 
 def samples(directory, manifest, name):
-    values = []
+    values = {}
     for rep in range(1, manifest['settings']['reps'] + 1):
         key = f'{name}-{rep}'
         if not manifest['success'].get(key):
@@ -94,7 +94,7 @@ def samples(directory, manifest, name):
             raw = json.loads((directory / (key + '.json')).read_text())
             if name in NETWORK:
                 if not raw.get('error'):
-                    values.append((raw['end']['sum_received']['bits_per_second'] / 1e6,))
+                    values[rep] = (raw['end']['sum_received']['bits_per_second'] / 1e6,)
             else:
                 job = raw['jobs'][0]
                 if job['error']:
@@ -102,48 +102,62 @@ def samples(directory, manifest, name):
                 io = job['write' if name == 'seq-write' else 'read']
                 if name == 'rand-read':
                     percentiles = io['clat_ns']['percentile']
-                    values.append((io['iops'], percentiles['95.000000'] / 1e6,
-                                   percentiles['99.000000'] / 1e6))
+                    values[rep] = (io['iops'], percentiles['95.000000'] / 1e6,
+                                   percentiles['99.000000'] / 1e6)
                 else:
-                    values.append((io['bw_bytes'] / 2**20,))
+                    values[rep] = (io['bw_bytes'] / 2**20,)
         except (ValueError, OSError, LookupError, TypeError):
             continue
     return values
 
 
-def report(baseline, candidate=None, verbose=False):
+def report(baseline, candidate=None, verbose=True):
     paths = [baseline] if candidate is None else [baseline, candidate]
     manifests = [json.loads((path / 'run.json').read_text()) for path in paths]
     comparable = len(paths) == 1 or (manifests[0]['vm'] == manifests[1]['vm'] and
                                     manifests[0]['settings'] == manifests[1]['settings'])
-    headers = ['Profile', 'Metric', *(m['phase'] for m in manifests)]
+    headers = ['Profile', 'Metric']
+    repetitions = [m['settings']['reps'] for m in manifests]
+    for column, reps in enumerate(repetitions):
+        prefix = ('Baseline ', 'Candidate ')[column] if candidate is not None else ''
+        if verbose:
+            headers.extend(f'{prefix}Run {rep}' for rep in range(1, reps + 1))
+        headers.append(f'{prefix}Median')
     if candidate is not None:
         headers.append('Delta')
     rows = [headers + ['Status']]
     failed = not comparable
     for name, units in METRICS.items():
         groups = [samples(path, manifest, name) for path, manifest in zip(paths, manifests)]
-        complete = all(len(group) == m['settings']['reps'] for group, m in zip(groups, manifests))
+        complete = all(len(group) == reps for group, reps in zip(groups, repetitions))
         failed |= not complete
         for index, unit in enumerate(units):
-            series = [[sample[index] for sample in group] for group in groups]
-            medians = [median(s) if len(s) == m['settings']['reps'] else None for s, m in zip(series, manifests)]
-            row = [name, unit, *('—' if x is None else f'{x:,.2f}' for x in medians)]
+            medians = []
+            row = [name, unit]
+            for group, reps in zip(groups, repetitions):
+                value = median(sample[index] for sample in group.values()) if len(group) == reps else None
+                medians.append(value)
+                if verbose:
+                    row.extend(f'{group[rep][index]:,.2f}' if rep in group else '—' for rep in range(1, reps + 1))
+                row.append('—' if value is None else f'{value:,.2f}')
             if candidate is not None:
                 row.append(f'{(medians[1] / medians[0] - 1):+.1%}' if comparable and complete and medians[0] else '—')
             rows.append(row + ['Not comparable' if not comparable else 'Measured' if complete else 'Incomplete'])
-            if verbose:
-                rows.append(['', 'Runs', *(', '.join(f'{x:,.2f}' for x in s) or '—' for s in series),
-                             *([''] if candidate is not None else []), ''])
-    print(f"VM: {manifests[0]['vm']}  |  Values: median of complete runs; latency: fio completion latency")
+    print(f"VM: {manifests[0]['vm']}  |  Latency: fio completion latency")
     for m in manifests:
         mount = m['mount']
         print(f"{m['phase']}: {m['timestamp']} | {mount['source']} at {mount['target']} ({mount['fstype']}) | peer {m['settings']['peer']}")
     widths = [max(map(len, col)) for col in zip(*rows)]
+    border = '+' + '+'.join('-' * (width + 2) for width in widths) + '+'
+    print(border)
     for index, row in enumerate(rows):
-        print('  '.join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+        cells = (value.ljust(width) if index == 0 or column < 2 or column == len(widths) - 1
+                 else value.rjust(width)
+                 for column, (value, width) in enumerate(zip(row, widths)))
+        print('| ' + ' | '.join(cells) + ' |')
         if index == 0:
-            print('  '.join('-' * width for width in widths))
+            print(border)
+    print(border)
     return int(failed)
 
 
@@ -163,7 +177,8 @@ def main():
     reporter = sub.add_parser('report')
     reporter.add_argument('--baseline', type=Path, required=True)
     reporter.add_argument('--candidate', type=Path)
-    reporter.add_argument('--verbose', action='store_true')
+    reporter.add_argument('--verbose', action=argparse.BooleanOptionalAction, default=True,
+                          help='Show individual runs alongside medians (default: enabled)')
     args = parser.parse_args()
     try:
         if args.command == 'report':

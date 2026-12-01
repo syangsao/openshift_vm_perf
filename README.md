@@ -114,7 +114,7 @@ scp -r vm-user@openshift-guest:openshift_vm_perf/results/openshift results/
 python3 vmperf.py report --baseline results/vmware --candidate results/openshift --verbose
 ```
 
-The terminal report shows medians and `(candidate / baseline) - 1`. `--verbose` shows individual runs. Higher throughput and IOPS are better; lower latency is better. Latency is the median of per-run fio completion-latency percentiles. Incomplete runs or mismatched settings cause a nonzero exit; no performance thresholds are assumed.
+The boxed terminal report shows medians, individual runs, and `(candidate / baseline) - 1` for comparisons. Use `report --no-verbose` to hide individual runs. Higher throughput and IOPS are better; lower latency is better. Latency is the median of per-run fio completion-latency percentiles. Incomplete runs or mismatched settings cause a nonzero exit; no performance thresholds are assumed.
 
 ## fio workload profiles
 

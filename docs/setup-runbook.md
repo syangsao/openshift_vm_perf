@@ -169,6 +169,6 @@ python3 vmperf.py report --baseline results/vmware \
   --candidate results/openshift --verbose
 ```
 
-The report prints medians and percent change to stdout, with the individual repetitions under `--verbose`. A negative delta is good for latency but bad for throughput. Investigate high variability before drawing conclusions. Missing results show as `Incomplete`; mismatched guest tool versions or test settings show as `Not comparable`. No pass/fail thresholds are assumed.
+The report prints medians, individual repetitions, and percent change to stdout. Use `--no-verbose` to hide repetitions. A negative delta is good for latency but bad for throughput. Investigate high variability before drawing conclusions. Missing results show as `Incomplete`; mismatched guest tool versions or test settings show as `Not comparable`. No pass/fail thresholds are assumed.
 
 See the separate [VMware pilot results](vmware-pilot.md) for measured data.

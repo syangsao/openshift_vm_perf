@@ -23,6 +23,23 @@ flowchart TD
 
 Run [`vmperf_rhel.py`](vmperf_rhel.py) from a workstation to prepare a separate RHEL 9 peer, run the benchmark over SSH, and save the raw artifacts and boxed report under `./results/`. The [RHEL automation runbook](docs/rhel-automation.md) covers package installation, prerequisites, and comparison.
 
+## Interactive Rocky Linux 10 setup
+
+From a workstation that can SSH to both VMs, run this one command from the repository. Python reuses the existing benchmark and report code; no pip packages are needed.
+
+```sh
+python3 vmperf_rhel.py
+```
+
+1. For the lab smoke test, enter `test-vm2.syangsao.net` as the **test VM** and `test-vm1.syangsao.net` as the **external iperf target**. Enter the SSH user for each host, or use `user@host`. Verify unknown host fingerprints against the VM consoles before accepting them. OpenSSH prompts for passwords or key passphrases when needed.
+2. Enter the VM label and phase. Choose **short smoke-test profiles** for a first run. Accept TCP `5201` and the peer SSH address if that private IPv4 is reachable from the guest; otherwise enter the peer's benchmark-interface IPv4.
+3. Select an existing writable scratch directory. On a clean VM with no extra disk, accept the guest home directory and explicitly allow the root filesystem for a smoke test (at least 1,088 MiB free). For measurements, mount dedicated disk-backed scratch first (at least 5 GiB free for defaults).
+4. Approve DNF transactions and enter sudo passwords at the terminal if prompted. The guest gets the missing `fio`, `fio-engine-libaio`, `iperf3`, and supporting packages; the peer gets `iperf3` and `iproute` if missing. Both hosts need access to their Rocky repositories. Use an account authorized for the required package installs and peer firewall changes.
+
+The script starts a temporary listener, checks TCP in both directions, runs fio and iperf3, and saves `preflight.txt`, `peer.log`, `raw/`, and `report.txt` under `results/<run-id>/`. If firewalld is active on the peer, the script adds a runtime TCP rule scoped to the guest source IP and peer bind address, then removes it; the rule expires after an hour if cleanup cannot run. Other network firewalls must already allow the flow. A virtualized peer is suitable for smoke testing, not as a substitute for a fixed off-platform peer in a migration comparison.
+
+See the [Rocky Linux 10.2 smoke-test report](docs/rocky10-smoke-test.md) for the live test coverage and measured results.
+
 ## Manual procedure
 
 ## 1. Install and verify the guest tools

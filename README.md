@@ -1,5 +1,52 @@
 # Linux VM migration benchmarks
 
+## Quick start: Rocky Linux 10 over SSH
+
+Run from a workstation with Python 3 and OpenSSH access to both Rocky Linux 10 VMs. The test VM runs fio and the iperf3 client; the external target runs the iperf3 server outside the OpenShift cluster. No pip packages are needed.
+
+```sh
+git clone https://github.com/syangsao/openshift_vm_perf.git
+cd openshift_vm_perf
+python3 vmperf_rhel.py
+```
+
+Already cloned? Run `git pull` from the repository, then `python3 vmperf_rhel.py`.
+
+| Prompt | Lab answer |
+| --- | --- |
+| Test VM SSH hostname | `test-vm2.syangsao.net` |
+| External iperf target SSH hostname | `test-vm1.syangsao.net` |
+| SSH user for each host | Enter the VM account, or type `user@host` at the hostname prompt. Press Enter to use your SSH configuration. |
+| VM name for results | Enter to accept `test-vm2.syangsao.net`. |
+| Phase | `vmware` for the baseline; `openshift` after migration. |
+| iperf TCP port | Enter for `5201`. |
+| Use short smoke-test profiles? | **Enter or `n` for three runs per profile.** Enter `y` for a quick, one-run smoke test. |
+| Peer bind IPv4 | Accept the detected private IPv4 if reachable from the test VM. Otherwise use the peer's benchmark-interface IPv4. The lab used `192.168.40.170`. |
+| Existing writable guest scratch directory | Use a disk-backed directory with at least 5 GiB free for the three-run profile, or 1,088 MiB for the smoke test. |
+| Allow testing the guest root filesystem? | Leave off for dedicated scratch. The lab used the guest home directory on its XFS root volume and answered `y`. |
+
+Verify unknown SSH host keys against the VM consoles. Enter passwords only at OpenSSH or sudo prompts and review DNF transactions before approving them. The script installs missing packages from the enabled Rocky repositories (`fio`, `fio-engine-libaio`, `iperf3`, and supporting tools on the test VM; `iperf3` and `iproute` on the peer). If firewalld is active on the peer, the script adds a temporary TCP rule scoped to the test VM's source address and removes it after the run. Other network firewalls must already allow the flow.
+
+The **three-run profile** uses a 4 GiB file, 60 seconds of fio measurement after 15 seconds of warm-up, and 30 seconds of TCP measurement after 5 seconds of warm-up per repetition. The **smoke profile** uses 64 MiB, two seconds per profile, and no warm-up. Results go to `results/<run-id>/`: open `report.txt` for individual runs and the median, and keep `raw/`, `preflight.txt`, and `peer.log` for troubleshooting. A complete report shows `Measured` on every row.
+
+### Example: three-run lab results
+
+Run `vmware-20261204T122020Z-06b0d94280be` completed in 15m 15s with exit status 0. This measures the lab's XFS root volume and VMware peer, not a before/after migration comparison.
+
+| Profile | Unit | Run 1 | Run 2 | Run 3 | Median |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Sequential read | MiB/s | 934.11 | 973.52 | 945.74 | 945.74 |
+| Sequential write | MiB/s | 358.76 | 316.08 | 323.96 | 323.96 |
+| Random read | IOPS | 2,559.62 | 2,410.29 | 3,341.73 | 2,559.62 |
+| Random read completion latency, p95 | ms | 0.38 | 0.33 | 0.32 | 0.33 |
+| Random read completion latency, p99 | ms | 1.48 | 6.59 | 0.62 | 1.48 |
+| TCP send (test VM → peer) | Mbps | 1,259.71 | 1,248.46 | 1,306.34 | 1,259.71 |
+| TCP receive (peer → test VM) | Mbps | 1,208.56 | 1,270.41 | 1,168.67 | 1,208.56 |
+
+See the [Rocky Linux 10.2 smoke-test report](docs/rocky10-smoke-test.md) for initial installation and repeat-run checks.
+
+## Migration workflow
+
 Run `vmperf.py` inside the Linux VM before and after migration. Run the report on your workstation. No Python packages required.
 
 For a standalone checklist covering guest packages, scratch storage, peer connectivity, and result collection, see the [setup runbook](docs/setup-runbook.md).
@@ -22,23 +69,6 @@ flowchart TD
 ## Automated RHEL-to-RHEL runs
 
 Run [`vmperf_rhel.py`](vmperf_rhel.py) from a workstation to prepare a separate RHEL 9 peer, run the benchmark over SSH, and save the raw artifacts and boxed report under `./results/`. The [RHEL automation runbook](docs/rhel-automation.md) covers package installation, prerequisites, and comparison.
-
-## Interactive Rocky Linux 10 setup
-
-From a workstation that can SSH to both VMs, run this one command from the repository. Python reuses the existing benchmark and report code; no pip packages are needed.
-
-```sh
-python3 vmperf_rhel.py
-```
-
-1. For the lab smoke test, enter `test-vm2.syangsao.net` as the **test VM** and `test-vm1.syangsao.net` as the **external iperf target**. Enter the SSH user for each host, or use `user@host`. Verify unknown host fingerprints against the VM consoles before accepting them. OpenSSH prompts for passwords or key passphrases when needed.
-2. Enter the VM label and phase. Choose **short smoke-test profiles** for a first run. Accept TCP `5201` and the peer SSH address if that private IPv4 is reachable from the guest; otherwise enter the peer's benchmark-interface IPv4.
-3. Select an existing writable scratch directory. On a clean VM with no extra disk, accept the guest home directory and explicitly allow the root filesystem for a smoke test (at least 1,088 MiB free). For measurements, mount dedicated disk-backed scratch first (at least 5 GiB free for defaults).
-4. Approve DNF transactions and enter sudo passwords at the terminal if prompted. The guest gets the missing `fio`, `fio-engine-libaio`, `iperf3`, and supporting packages; the peer gets `iperf3` and `iproute` if missing. Both hosts need access to their Rocky repositories. Use an account authorized for the required package installs and peer firewall changes.
-
-The script starts a temporary listener, checks TCP in both directions, runs fio and iperf3, and saves `preflight.txt`, `peer.log`, `raw/`, and `report.txt` under `results/<run-id>/`. If firewalld is active on the peer, the script adds a runtime TCP rule scoped to the guest source IP and peer bind address, then removes it; the rule expires after an hour if cleanup cannot run. Other network firewalls must already allow the flow. A virtualized peer is suitable for smoke testing, not as a substitute for a fixed off-platform peer in a migration comparison.
-
-See the [Rocky Linux 10.2 smoke-test report](docs/rocky10-smoke-test.md) for the live test coverage and measured results.
 
 ## Manual procedure
 

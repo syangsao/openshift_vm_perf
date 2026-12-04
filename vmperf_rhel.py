@@ -14,6 +14,8 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
+from vmperf import paint, terminal_colors
+
 
 RUNNER = Path(__file__).resolve().with_name('vmperf.py')
 PRIVATE_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
@@ -89,6 +91,30 @@ def scp(*args, control=None):
     subprocess.run(['scp', '-q', '-o', 'BatchMode=yes', *SSH_OPTIONS, *options, *map(str, args)], check=True)
 
 
+def host_label(host, sgr='1;36'):
+    return paint(host, sgr) if terminal_colors() else host
+
+
+def check_iperf(ssh_cmd, guest, peer, peer_ip, port, prefix):
+    colored = terminal_colors()
+    for reverse, sgr in ((False, '36'), (True, '35')):
+        source, destination = (peer, guest) if reverse else (guest, peer)
+        heading = f'iperf3 check: {source} → {destination}'
+        print(paint(heading, f'1;{sgr}') if colored else heading, flush=True)
+        script = prefix + 'exec timeout 15s iperf3 --forceflush -c "$1" -p "$2" -t 3'
+        if reverse:
+            script += ' -R'
+        command = ssh_cmd(guest, script, peer_ip, port)
+        if not colored:
+            subprocess.run(command, check=True)
+            continue
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors='replace') as process:
+            for line in process.stdout:
+                print(paint(line.rstrip('\n'), sgr), flush=True)
+            if process.wait():
+                raise subprocess.CalledProcessError(process.returncode, command)
+
+
 def run(args, control=None, cleanup=None):
     guest, peer = args.guest, args.peer
     rocky = control is not None
@@ -121,7 +147,8 @@ def run(args, control=None, cleanup=None):
             (guest, ('python3', 'fio', 'fio-engine-libaio', 'iperf3', 'util-linux', 'iproute')),
             (peer, ('iperf3', 'iproute')),
         ):
-            print(f'{host}: checking packages; sudo may prompt if installation is needed.', flush=True)
+            print(f'{host_label(host, "1;36" if host == guest else "1;35")}: '
+                  'checking packages; sudo may prompt if installation is needed.', flush=True)
             execute(host, INSTALL, *packages, interactive=True)
     elif args.install:
         execute(guest, 'sudo dnf install python3 fio fio-engine-libaio iperf3 util-linux iproute', interactive=True)
@@ -165,8 +192,7 @@ def run(args, control=None, cleanup=None):
                 time.sleep(.1)
             else:
                 raise ValueError(f'Peer readiness timed out; see {log}')
-            execute(guest, 'set -eu; ' + prefix + 'timeout 15s iperf3 -c "$1" -p "$2" -t 3; '
-                    'timeout 15s iperf3 -c "$1" -p "$2" -t 3 -R', args.peer_ip, args.port)
+            check_iperf(ssh_cmd, guest, peer, args.peer_ip, args.port, prefix)
             flags = []
             for flag in PROFILE_FLAGS:
                 value = getattr(args, flag.replace('-', '_'))
@@ -174,8 +200,9 @@ def run(args, control=None, cleanup=None):
                     flags.extend((f'--{flag}', str(value)))
             if args.allow_root_volume:
                 flags.append('--allow-root-volume')
+            color_env = 'VMPERF_COLOR=1 ' if terminal_colors() else 'VMPERF_COLOR=0 '
             result = subprocess.run(ssh_cmd(guest, 'set -eu; umask 077; ' + prefix +
-                                       'cd -- "$1"; shift; exec python3 vmperf.py run "$@"', work,
+                                       'cd -- "$1"; shift; ' + color_env + 'python3 vmperf.py run "$@"', work,
                                        '--vm', args.vm, '--phase', args.phase, '--scratch', args.scratch,
                                        '--peer', args.peer_ip, '--port', args.port, '--out', 'results', *flags)).returncode
         finally:
@@ -218,7 +245,8 @@ else
     "${fw[@]}" --zone="$zone" --add-rich-rule="$2" --timeout=3600
 fi
 '''
-    print(f'{args.peer}: allowing {source} to reach TCP {args.port} for this run; sudo may prompt.', flush=True)
+    peer_label = host_label(args.peer, '1;35')
+    print(f'{peer_label}: allowing {source} to reach TCP {args.port} for this run; sudo may prompt.', flush=True)
     try:
         execute(args.peer, firewall, args.peer_ip, rule, 'add', interactive=True)
     except subprocess.CalledProcessError as exc:
@@ -226,7 +254,7 @@ fi
             raise
     else:
         def remove_rule():
-            print(f'{args.peer}: removing the temporary iperf3 firewall rule for TCP {args.port}; '
+            print(f'{peer_label}: removing the temporary iperf3 firewall rule for TCP {args.port}; '
                   'sudo on the peer may prompt for your password.', flush=True)
             execute(args.peer, firewall, args.peer_ip, rule, 'remove', interactive=True)
 
@@ -241,11 +269,11 @@ def interactive(parser):
     guest = prompt('Test VM SSH hostname (or user@host)')
     peer = prompt('External iperf target SSH hostname (or user@host)')
     hosts = []
-    for host in (guest, peer):
+    for host, sgr in ((guest, '1;36'), (peer, '1;35')):
         if not SSH_TARGET.fullmatch(host):
             raise ValueError('Enter a hostname or user@host for both VMs')
         if '@' not in host:
-            user = prompt(f'SSH user for {host} (Enter to use SSH config/default)')
+            user = prompt(f'SSH user for {host_label(host, sgr)} (Enter to use SSH config/default)')
             if user:
                 host = f'{user}@{host}'
         hosts.append(host)
@@ -263,7 +291,8 @@ def interactive(parser):
         control = str(Path(directory) / '%C')
         options = ['ssh', *SSH_OPTIONS, '-o', f'ControlPath={control}']
         for host in dict.fromkeys(hosts):
-            print(f'Connecting to {host}; OpenSSH may prompt for a password or key passphrase.', flush=True)
+            label = host_label(host, '1;36' if host == hosts[0] else '1;35')
+            print(f'Connecting to {label}; OpenSSH may prompt for a password or key passphrase.', flush=True)
             subprocess.run([*options, '-o', 'BatchMode=no', '-M', '-f', '-N', host], check=True)
             cleanup.callback(subprocess.run, [*options, '-O', 'exit', host], stderr=subprocess.DEVNULL)
         address = capture(hosts[1], 'set -- $SSH_CONNECTION; printf "%s\\n" "$3"', control=control).strip()

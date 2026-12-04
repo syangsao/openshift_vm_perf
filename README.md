@@ -29,6 +29,8 @@ Verify unknown SSH host keys against the VM consoles. Enter passwords only at Op
 
 See [benchmark profiles](#benchmark-profiles) for the workload settings and timings. Results go to `results/<run-id>/`: open `report.txt` for individual runs and the median, and keep `raw/`, `preflight.txt`, and `peer.log` for troubleshooting. A complete report shows `Measured` on every row.
 
+On a color-capable terminal, the test VM and peer are highlighted, the iperf3 checks use a different color for each direction, and the report highlights its headings and status. Set `NO_COLOR=1` for plain terminal output. Saved reports and raw artifacts remain plain.
+
 ### Example: three-run lab results
 
 Run `vmware-20261204T122020Z-06b0d94280be` completed in 15m 15s with exit status 0. This measures the lab's XFS root volume and VMware peer, not a before/after migration comparison.

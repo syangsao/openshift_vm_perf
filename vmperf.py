@@ -3,10 +3,12 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shutil
 from statistics import median
 import subprocess
+import sys
 import tempfile
 
 STORAGE = {'seq-read': ('read', '1m', 8), 'seq-write': ('write', '1m', 8),
@@ -15,6 +17,14 @@ NETWORK = ('tcp-send', 'tcp-receive')
 METRICS = {'seq-read': ('MiB/s',), 'seq-write': ('MiB/s',),
            'rand-read': ('IOPS', 'p95 ms', 'p99 ms'),
            **{name: ('Mbps',) for name in NETWORK}}
+
+
+def terminal_colors():
+    return 'NO_COLOR' not in os.environ and sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
+
+
+def paint(text, sgr):
+    return f'\033[{sgr}m{text}\033[0m'
 
 
 def capture(command):
@@ -143,17 +153,30 @@ def report(baseline, candidate=None, verbose=True):
             if candidate is not None:
                 row.append(f'{(medians[1] / medians[0] - 1):+.1%}' if comparable and complete and medians[0] else '—')
             rows.append(row + ['Not comparable' if not comparable else 'Measured' if complete else 'Incomplete'])
-    print(f"VM: {manifests[0]['vm']}  |  Latency: fio completion latency")
+    colored = terminal_colors() or os.environ.get('VMPERF_COLOR') == '1'
+    vm = manifests[0]['vm']
+    print(f"VM: {paint(vm, '1;36') if colored else vm}  |  Latency: fio completion latency")
     for m in manifests:
         mount = m['mount']
-        print(f"{m['phase']}: {m['timestamp']} | {mount['source']} at {mount['target']} ({mount['fstype']}) | peer {m['settings']['peer']}")
+        peer = m['settings']['peer']
+        print(f"{m['phase']}: {m['timestamp']} | {mount['source']} at {mount['target']} ({mount['fstype']})"
+              f" | peer {paint(peer, '1;35') if colored else peer}")
     widths = [max(map(len, col)) for col in zip(*rows)]
     border = '+' + '+'.join('-' * (width + 2) for width in widths) + '+'
+    if colored:
+        border = paint(border, '36')
     print(border)
     for index, row in enumerate(rows):
-        cells = (value.ljust(width) if index == 0 or column < 2 or column == len(widths) - 1
-                 else value.rjust(width)
-                 for column, (value, width) in enumerate(zip(row, widths)))
+        cells = []
+        for column, (value, width) in enumerate(zip(row, widths)):
+            status = column == len(widths) - 1
+            cell = value.ljust(width) if index == 0 or column < 2 or status else value.rjust(width)
+            if colored:
+                if index == 0:
+                    cell = paint(cell, '1;36')
+                elif status:
+                    cell = paint(cell, '32' if value == 'Measured' else '33')
+            cells.append(cell)
         print('| ' + ' | '.join(cells) + ' |')
         if index == 0:
             print(border)

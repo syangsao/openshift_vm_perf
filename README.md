@@ -27,7 +27,7 @@ Already cloned? Run `git pull` from the repository, then `python3 vmperf_rhel.py
 
 Verify unknown SSH host keys against the VM consoles. Enter passwords only at OpenSSH or sudo prompts and review DNF transactions before approving them. The script installs missing packages from the enabled Rocky repositories (`fio`, `fio-engine-libaio`, `iperf3`, and supporting tools on the test VM; `iperf3` and `iproute` on the peer). If firewalld is active on the peer, the script adds a temporary TCP rule scoped to the test VM's source address and removes it after the run. Other network firewalls must already allow the flow.
 
-The **three-run profile** uses a 4 GiB file, 60 seconds of fio measurement after 15 seconds of warm-up, and 30 seconds of TCP measurement after 5 seconds of warm-up per repetition. The **smoke profile** uses 64 MiB, two seconds per profile, and no warm-up. Results go to `results/<run-id>/`: open `report.txt` for individual runs and the median, and keep `raw/`, `preflight.txt`, and `peer.log` for troubleshooting. A complete report shows `Measured` on every row.
+See [benchmark profiles](#benchmark-profiles) for the workload settings and timings. Results go to `results/<run-id>/`: open `report.txt` for individual runs and the median, and keep `raw/`, `preflight.txt`, and `peer.log` for troubleshooting. A complete report shows `Measured` on every row.
 
 ### Example: three-run lab results
 
@@ -169,24 +169,34 @@ python3 vmperf.py report --baseline results/vmware --candidate results/openshift
 
 The boxed terminal report shows medians, individual runs, and `(candidate / baseline) - 1` for comparisons. Use `report --no-verbose` to hide individual runs. Higher throughput and IOPS are better; lower latency is better. Latency is the median of per-run fio completion-latency percentiles. Incomplete runs or mismatched settings cause a nonzero exit; no performance thresholds are assumed.
 
-## fio workload profiles
+## Benchmark profiles
 
-| Profile | `--rw` | `--bs` | `--iodepth` |
-|---|---|---|---:|
-| Sequential read | `read` | `1m` | 8 |
-| Sequential write | `write` | `1m` | 8 |
-| Random read | `randread` | `4k` | 1 |
+### Storage: fio
 
-All measured profiles use these options by default, in addition to their profile-specific settings:
+Block size is the amount of data requested by one fio operation. I/O depth is the maximum number of outstanding operations for the single fio job; it is not a thread count or a guarantee that the queue stays full.
 
-```text
---ioengine=libaio --direct=1 --numjobs=1 --refill_buffers=1
---output-format=json --filename=<temporary scratch file> --size=4096m
---allow_file_create=0 --time_based --runtime=60 --ramp_time=15
-```
+| Profile | fio settings | What it measures |
+| --- | --- | --- |
+| Sequential read (`seq-read`) | `--rw=read --bs=1m --iodepth=8` | Reads consecutive **1 MiB** blocks with up to eight reads in flight. Reports bulk read throughput in **MiB/s**. |
+| Sequential write (`seq-write`) | `--rw=write --bs=1m --iodepth=8` | Overwrites consecutive **1 MiB** blocks with up to eight writes in flight. Reports bulk write throughput in **MiB/s**. There is no `fsync` per write, so this is not a durable-write latency test. |
+| Random read (`rand-read`) | `--rw=randread --bs=4k --iodepth=1` | Reads **4 KiB** blocks at random offsets, one request at a time. Reports **IOPS** (operations per second) and **p95/p99 completion latency** in milliseconds: 95% or 99% of requests completed within the corresponding time. |
 
-Before measurement, fio fills the scratch file with a sequential write (`--rw=write --bs=1m --iodepth=8 --end_fsync=1`). This preparation step is not measured. The measured sequential write uses direct I/O but does not call `fsync` on each write.
+All three use one `libaio` job with direct I/O (`--direct=1`) to bypass the guest page cache; caches below the guest filesystem can still affect results. The runner first fills a temporary file using sequential 1 MiB writes at depth 8 and syncs it once at the end (`--end_fsync=1`). That preparation is not scored. The measured workloads reuse the file and run for the configured time, not just one pass over the file. The suite does not test random writes or mixed reads and writes.
 
-By default, each profile runs three times, with 60 seconds of measurement after a 15-second warm-up. The VMware pilot used the same profiles with a 1 GiB file, 10 seconds of measurement, and a 2-second warm-up. The suite does not run random-write or mixed read/write profiles.
+### Network: iperf3
 
-See the [VMware pilot results](docs/vmware-pilot.md) for a real run using shorter profiles. The runner does not depend on that lab or its results.
+| Profile | iperf3 mode | What it measures |
+| --- | --- | --- |
+| TCP send (`tcp-send`) | Client on the test VM, normal direction | The **test VM sends** and the peer receives. Reports throughput observed by the peer in **Mbps**. |
+| TCP receive (`tcp-receive`) | Same client and peer, reverse mode (`-R`) | The **peer sends** and the test VM receives. Reports throughput observed by the test VM in **Mbps**. |
+
+Each direction runs separately using one TCP stream (`-P 1`). The script sets neither a TCP payload buffer length (`-l`) nor a rate limit; iperf3 uses its defaults. Unlike fio block sizes, TCP write buffers do not determine wire packet sizes. The report uses receiver throughput, not sender throughput, for both directions.
+
+### Timing and results
+
+| Mode | Repetitions per profile | Scratch file | fio measured / warm-up | iperf3 measured / warm-up |
+| --- | ---: | ---: | --- | --- |
+| Default | 3 | 4 GiB | 60 s / 15 s | 30 s / 5 s |
+| Short smoke test | 1 | 64 MiB | 2 s / none | 2 s / none |
+
+The report shows each repetition and its median across repetitions. For p95 and p99, it takes the median of the per-run percentiles; it does not pool individual I/O latencies. For exact commands and raw tool output, see `run.json` and the per-profile `.json` files (`raw/` in SSH runs). The [VMware pilot](docs/vmware-pilot.md) used these same workloads with shorter durations and a 1 GiB file.

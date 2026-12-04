@@ -225,7 +225,12 @@ fi
         if exc.returncode != 42:
             raise
     else:
-        cleanup.callback(execute, args.peer, firewall, args.peer_ip, rule, 'remove', interactive=True)
+        def remove_rule():
+            print(f'{args.peer}: removing the temporary iperf3 firewall rule for TCP {args.port}; '
+                  'sudo on the peer may prompt for your password.', flush=True)
+            execute(args.peer, firewall, args.peer_ip, rule, 'remove', interactive=True)
+
+        cleanup.callback(remove_rule)
 
 
 def prompt(label, default=''):
